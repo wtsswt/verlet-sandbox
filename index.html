@@ -225,6 +225,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <button class="btn" id="undo">撤回连线</button>
   </div>
   <p id="desc"></p>
+  <output id="rod" hidden style="font-size:13px"></output>
   <div class="keys"><kbd>空格</kbd> 暂停<kbd>R</kbd> 重置<kbd>1</kbd>–<kbd>4</kbd> 切模式</div>
 </aside>
 
@@ -738,6 +739,18 @@ const COLORS = [
   ["#ff7070", "#e06060"],   // 快
 ];
 
+let inspected = null;
+const rod = document.getElementById("rod");
+function inspectAt(q) {
+  inspected = null;
+  let best = 18;
+  for (const l of links) {
+    const dx = l.b.x-l.a.x, dy = l.b.y-l.a.y;
+    const t = Math.max(0, Math.min(1, ((q.x-l.a.x)*dx+(q.y-l.a.y)*dy)/(dx*dx+dy*dy || 1)));
+    const d = Math.hypot(l.a.x+t*dx-q.x, l.a.y+t*dy-q.y);
+    if (d < best) { best = d; inspected = l; }
+  }
+}
 function render() {
   if (state.trails) {
     ctx.globalAlpha = 0.11;
@@ -862,8 +875,16 @@ let lastT = performance.now();
 let acc = 0;
 let fpsAcc = 0, fpsN = 0, fpsT = performance.now();
 
-function loop(t) {
+let scheduled = false;
+function requestDraw() {
+  if (scheduled || document.hidden) return;
+  scheduled = true;
   requestAnimationFrame(loop);
+}
+function loop(t) {
+  scheduled = false;
+  if (!state.paused) requestDraw();
+  else lastT = t;
   let dt = (t - lastT) / 1000;
   lastT = t;
   if (!(dt > 0)) dt = 0;
@@ -883,9 +904,26 @@ function loop(t) {
   }
 
   render();
-
+  rod.hidden = !state.strain;
+  if (state.strain) {
+    const l = inspected;
+    if (l && links.includes(l)) {
+      const length = dist(l.a,l.b);
+      const ratio = l.rest ? ((length/l.rest-1)*100).toFixed(1)+'%' : '—';
+      rod.textContent = '原长 '+l.rest.toFixed(1)+' px · 当前 '+length.toFixed(1)+' px · 伸长 '+ratio;
+      ctx.beginPath();
+      ctx.moveTo(l.a.x,l.a.y);
+      ctx.lineTo(l.b.x,l.b.y);
+      ctx.save();
+      ctx.strokeStyle='#fff';
+      ctx.lineWidth=3;
+      ctx.stroke();
+      ctx.restore();
+    } else rod.textContent='点按连杆查看长度，暂停时可单独选择';
+  }
+  if (state.paused) document.getElementById("sFps").textContent='暂停';
   document.getElementById("sSub").textContent=guard+"×1/120s";
-  if (t - fpsT > 400) {
+  if (!state.paused && t - fpsT > 400) {
     document.getElementById("sFps").textContent = Math.round(fpsN / (fpsAcc || 1));
     document.getElementById("sPts").textContent = pts.length;
     document.getElementById("sLnk").textContent = links.length;
@@ -918,6 +956,10 @@ canvas.addEventListener("pointerdown", (e) => {
   pointer.id=e.pointerId;
   canvas.setPointerCapture(e.pointerId);
   const q = toLocal(e);
+  if (state.strain) {
+    inspectAt(q);
+    if (state.paused) return;
+  }
   pointer.x = q.x; pointer.y = q.y; pointer.down = true;
 
   if (state.tool === "grab") {
@@ -1050,6 +1092,8 @@ bindSlider("sS", "oS", v => state.mouseStrength = v);
 
 document.getElementById("bPause").addEventListener("click", (e) => {
   state.paused = !state.paused;
+  lastT=fpsT=performance.now();
+  fpsAcc=fpsN=0;
   e.currentTarget.setAttribute("aria-pressed",state.paused);
   e.currentTarget.title=state.paused?"继续":"暂停";
   e.currentTarget.textContent = state.paused ? "▶" : "❚❚";
@@ -1093,7 +1137,14 @@ document.querySelector('[data-tool="push"]').click();
 // 支持 ?m=particles|cloth|soft|galaxy 直接进入某个模式，方便分享
 const qm = new URLSearchParams(location.search).get("m");
 setMode(["particles", "cloth", "soft", "galaxy"].includes(qm) ? qm : "particles");
-requestAnimationFrame(loop);
+// 静止时只响应用户操作，多个事件共用一次绘制。
+for (const event of ["input","click","keydown","resize","visibilitychange","blur"]) {
+  window.addEventListener(event, requestDraw, true);
+}
+for (const event of ["pointerdown","pointerup","pointercancel"]) {
+  canvas.addEventListener(event, requestDraw);
+}
+requestDraw();
 </script>
 <footer class="site-footer">© 2026 swt · AI 辅助生成</footer>
 </body>
