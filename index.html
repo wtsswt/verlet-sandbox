@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Verlet 沙盒 · 位置级约束求解</title>
 <meta name="description" content="用 Verlet 积分 + 位置级约束投影做的粒子沙盒：互斥粒子、布料、软体、星系，四种模式共用一套循环。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0e14'/%3E%3Cg fill='%234de2c5'%3E%3Ccircle cx='11' cy='11' r='3.4'/%3E%3Ccircle cx='21' cy='14' r='3.4'/%3E%3Ccircle cx='13' cy='21' r='3.4'/%3E%3C/g%3E%3Cg stroke='%234de2c5' stroke-opacity='.55' stroke-width='1.4'%3E%3Cpath d='M11 11 L21 14 L13 21 Z'/%3E%3C/g%3E%3C/svg%3E">
@@ -176,6 +176,17 @@
     .grp{flex-wrap:wrap;justify-content:center}
     .btn{padding:7px 10px;font-size:12px}
   }
+#panel{max-height:calc(100dvh - 152px);overflow-y:auto;overscroll-behavior:contain;padding-top:32px}
+#panelBtn,#closeP,.btn,.tg{min-width:44px;min-height:44px}
+.tg{font-family:inherit}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media(max-width:900px){#panel{max-height:calc(100dvh - 225px)}.btn{padding:5px 7px}}
+@media(max-height:500px){
+  #dock{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;padding:4px;bottom:24px}
+  .grp{flex-wrap:nowrap;flex-shrink:0}
+  #panel{top:8px;max-height:calc(100dvh - 96px)}
+  #stats,header p{display:none}
+}
 </style>
 </head>
 <body>
@@ -184,32 +195,34 @@
 
 <header>
   <h1><span class="dot"></span>Verlet 沙盒</h1>
-  <p>每帧都在解一个约束满足问题：粒子互相不重叠、连杆长度不变、不许跑出边界。手感来自第 2 步，不是积分。</p>
+  <p>每帧都在解一个约束满足问题：粒子互相不重叠、连杆长度不变、不许跑出边界。打开拉伸提示，观察连杆受力后的长度变化。</p>
 </header>
 
 <button id="panelBtn" title="参数">⚙</button>
 
 <aside id="panel">
   <button id="closeP" title="收起">×</button>
-  <div class="row"><label>重力</label><output id="oG">1400</output></div>
+  <div class="row"><label for="sG">重力</label><output id="oG">1400</output></div>
   <input type="range" id="sG" min="0" max="3000" step="50" value="1400">
 
-  <div class="row"><label>约束迭代</label><output id="oI">4</output></div>
+  <div class="row"><label for="sI">约束迭代</label><output id="oI">4</output></div>
   <input type="range" id="sI" min="1" max="8" step="1" value="4">
 
-  <div class="row"><label>阻尼 / 子步</label><output id="oD">0.9950</output></div>
+  <div class="row"><label for="sD">阻尼 / 子步</label><output id="oD">0.9950</output></div>
   <input type="range" id="sD" min="9500" max="9999" step="1" value="9950">
 
-  <div class="row"><label>鼠标半径</label><output id="oR">120</output></div>
+  <div class="row"><label for="sR">鼠标半径</label><output id="oR">120</output></div>
   <input type="range" id="sR" min="40" max="280" step="5" value="120">
 
-  <div class="row"><label>鼠标强度</label><output id="oS">10</output></div>
+  <div class="row"><label for="sS">鼠标强度</label><output id="oS">10</output></div>
   <input type="range" id="sS" min="0" max="60" step="1" value="10">
 
   <div class="toggles">
-    <div class="tg on" data-t="collisions">粒子碰撞</div>
-    <div class="tg" data-t="trails">轨迹渐隐</div>
-    <div class="tg on" data-t="tear">可撕裂</div>
+    <button class="tg on" data-t="collisions">粒子碰撞</button>
+    <button class="tg" data-t="trails">轨迹渐隐</button>
+    <button class="tg on" data-t="tear">可撕裂</button>
+    <button class="tg" data-t="strain" title="比原长度拉长 5% 以上的连杆显示为橙色">拉伸 &gt; 5%</button>
+    <button class="btn" id="undo">撤回连线</button>
   </div>
   <p id="desc"></p>
   <div class="keys"><kbd>空格</kbd> 暂停<kbd>R</kbd> 重置<kbd>1</kbd>–<kbd>4</kbd> 切模式</div>
@@ -219,7 +232,7 @@
   <span>帧率</span><b id="sFps">–</b>
   <span>粒子</span><b id="sPts">–</b>
   <span>约束</span><b id="sLnk">–</b>
-  <span>子步</span><b id="sSub">2×1/120s</b>
+  <span>子步</span><b id="sSub">—</b>
 </div>
 
 <nav id="dock">
@@ -268,7 +281,6 @@ const state = {
 };
 
 const FIXED_DT = 1 / 120;     // 固定物理步长，绝不用真实帧间隔
-const SUB_PER_FRAME = 2;      // 60Hz 屏幕每帧跑 2 次
 const RESTITUTION = 0.35;     // 边界反弹
 const FRICTION = 0.28;        // 接触点的切向摩擦系数
 const GRAB_SPEED = 7;         // 拖拽时每个子步最多移动多少像素
@@ -289,6 +301,7 @@ let bg = document.createElement("canvas");
 let bgc = bg.getContext("2d");
 
 function resize() {
+  const oldW=W,oldH=H,oldFloor=floorY;
   DPR = Math.min(2, window.devicePixelRatio || 1);
   W = window.innerWidth;
   H = window.innerHeight;
@@ -296,6 +309,26 @@ function resize() {
   const dock = document.getElementById("dock");
   const dockTop = dock ? dock.getBoundingClientRect().top : H - 74;
   floorY = Math.max(H * 0.45, dockTop - 26);
+  if(oldW && oldH && pts.length){
+    release();
+    // 缩放当前与上一时刻的位置，保持速度连续。布料和软体等比缩放。
+    const galaxy = state.mode==="galaxy";
+    const scale = galaxy ? Math.min(W,H)/Math.min(oldW,oldH)
+      : Math.min(W,floorY)/Math.min(oldW,oldFloor);
+    const sx = state.mode==="particles" ? W/oldW : scale;
+    const sy = state.mode==="particles" ? floorY/oldFloor : scale;
+    const dx=W/2-oldW/2*sx;
+    const dy=galaxy ? (H-oldH*sy)*.47 : 0;
+    for(const l of links){
+      const x=l.b.x-l.a.x, y=l.b.y-l.a.y;
+      l.rest *= sx===sy ? sx : Math.hypot(x*sx,y*sy)/(Math.hypot(x,y)||1);
+    }
+    for(const p of pts){
+      p.x=p.x*sx+dx; p.px=p.px*sx+dx;
+      p.y=p.y*sy+dy; p.py=p.py*sy+dy;
+    }
+    for(const ring of state.rings) ring.target*=scale*scale;
+  }
   canvas.width = Math.floor(W * DPR);
   canvas.height = Math.floor(H * DPR);
   canvas.style.width = W + "px";
@@ -354,6 +387,7 @@ function im(p) { return (p.pinned || p === state.grabPoint) ? 0 : 1; }
 
 function dist(a, b) { return Math.hypot(b.x - a.x, b.y - a.y); }
 function addLink(a, b, stiff, custom) {
+  if(custom && (a===b || links.some(l=>(l.a===a && l.b===b)||(l.a===b && l.b===a)))) return;
   links.push({ a, b, rest: dist(a, b), stiff: stiff == null ? 1 : stiff, torn: false, custom: !!custom });
 }
 
@@ -739,6 +773,16 @@ function render() {
     ctx.lineWidth = 1;
     ctx.stroke();
 
+    if(state.strain){
+      ctx.strokeStyle="#ff885c";
+      ctx.beginPath();
+      for(const l of links){
+        if(dist(l.a,l.b)<=l.rest*1.05) continue;
+        ctx.moveTo(l.a.x,l.a.y);
+        ctx.lineTo(l.b.x,l.b.y);
+      }
+      ctx.stroke();
+    }
     // 用户自己拉的杆，画亮一点
     ctx.beginPath();
     for (let i = 0; i < links.length; i++) {
@@ -823,11 +867,13 @@ function loop(t) {
   let dt = (t - lastT) / 1000;
   lastT = t;
   if (!(dt > 0)) dt = 0;
+  fpsAcc += dt; fpsN++;
   if (dt > 0.05) dt = 0.05;          // 标签页切回来别一次补太多
 
+  let guard=0;
   if (!state.paused) {
     acc += dt;
-    let guard = 0;
+
     while (acc >= FIXED_DT && guard < 8) {
       step(FIXED_DT);
       acc -= FIXED_DT;
@@ -838,7 +884,7 @@ function loop(t) {
 
   render();
 
-  fpsAcc += dt; fpsN++;
+  document.getElementById("sSub").textContent=guard+"×1/120s";
   if (t - fpsT > 400) {
     document.getElementById("sFps").textContent = Math.round(fpsN / (fpsAcc || 1));
     document.getElementById("sPts").textContent = pts.length;
@@ -868,6 +914,8 @@ function nearest(x, y, maxD) {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  if(!e.isPrimary || e.button!==0) return;
+  pointer.id=e.pointerId;
   canvas.setPointerCapture(e.pointerId);
   const q = toLocal(e);
   pointer.x = q.x; pointer.y = q.y; pointer.down = true;
@@ -882,12 +930,17 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 
 canvas.addEventListener("pointermove", (e) => {
+  if(!e.isPrimary) return;
   const q = toLocal(e);
   pointer.x = q.x; pointer.y = q.y;
 });
 
-function release() {
+function release(e) {
+  if(e && pointer.id!==e.pointerId) return;
   pointer.down = false;
+  pointer.id = null;
+  if(e?.type!=="pointerup") state.linkStart=null;
+  else Object.assign(pointer,toLocal(e));
   if (state.tool === "link" && state.linkStart) {
     const p = nearest(pointer.x, pointer.y, 48);
     if (p && p !== state.linkStart) addLink(state.linkStart, p, 1, true);
@@ -897,6 +950,13 @@ function release() {
 }
 canvas.addEventListener("pointerup", release);
 canvas.addEventListener("pointercancel", release);
+canvas.addEventListener("lostpointercapture",release);
+window.addEventListener("blur",()=>release());
+document.getElementById("undo").onclick=()=>{
+  for(let i=links.length-1;i>=0;i--){
+    if(links[i].custom){ links.splice(i,1); break; }
+  }
+};
 
 /* ============================================================
    UI
@@ -908,8 +968,17 @@ const DESC = {
   galaxy: "中心引力 + 切向初速，轨迹渐隐。旋臂来自不同半径的角速度差，不是画上去的。",
 };
 
+const settings = new Map();
+const fields = ["damping","gravity","iterations","collisions","trails","tear","mouseRadius","mouseStrength","strain"];
 function setMode(m) {
+  if(state.mode===m && pts.length) return;
+  release();
+  if(pts.length) settings.set(state.mode,Object.fromEntries(fields.map(k=>[k,state[k]])));
   state.mode = m;
+  const url=new URL(location.href);
+  url.searchParams.set("m",m);
+  try{ history.replaceState(null,"",url); }catch{}
+  document.querySelectorAll("#modes .btn").forEach(b=>b.setAttribute("aria-pressed",b.dataset.m===m));
   document.querySelectorAll("#modes .btn").forEach(b => b.classList.toggle("on", b.dataset.m === m));
   document.getElementById("desc").textContent = DESC[m];
 
@@ -921,19 +990,19 @@ function setMode(m) {
     galaxy: { damping: 0.9999, gravity: 0, collisions: false, trails: true },
   }[m];
 
-  state.damping = defaults.damping;
-  state.gravity = defaults.gravity;
-  state.collisions = defaults.collisions;
-  state.trails = defaults.trails;
-
-  document.getElementById("sG").value = state.gravity;
-  document.getElementById("oG").textContent = state.gravity;
-  document.getElementById("sD").value = Math.round(state.damping * 10000);
-  document.getElementById("oD").textContent = state.damping.toFixed(4);
+  Object.assign(state, {iterations:4,mouseRadius:120,mouseStrength:10,tear:true,strain:false},defaults,settings.get(m));
+  const sliders={G:state.gravity,D:Math.round(state.damping*10000),I:state.iterations,R:state.mouseRadius,S:state.mouseStrength};
+  for(const [key,val] of Object.entries(sliders)){
+    const el=document.getElementById("s"+key);
+    el.value=val;
+    el.dispatchEvent(new Event("input"));
+  }
   document.querySelectorAll(".tg").forEach(t => {
+    t.setAttribute("aria-pressed",!!state[t.dataset.t]);
     t.classList.toggle("on", !!state[t.dataset.t]);
     t.classList.toggle("dim", (t.dataset.t === "tear" && m !== "cloth") ||
                               (t.dataset.t === "collisions" && m === "galaxy"));
+    t.disabled=t.classList.contains("dim");
   });
 
   buildScene();
@@ -945,6 +1014,7 @@ document.querySelectorAll("#modes .btn").forEach(b => {
 document.querySelectorAll("#tools .btn").forEach(b => {
   b.addEventListener("click", () => {
     state.tool = b.dataset.tool;
+    document.querySelectorAll("#tools .btn").forEach(x=>x.setAttribute("aria-pressed",x===b));
     document.querySelectorAll("#tools .btn").forEach(x => x.classList.toggle("on", x === b));
     if (state.tool !== "grab") state.grabPoint = null;
     if (state.tool !== "link") state.linkStart = null;
@@ -956,6 +1026,7 @@ document.querySelectorAll(".tg").forEach(t => {
   t.addEventListener("click", () => {
     const k = t.dataset.t;
     state[k] = !state[k];
+    t.setAttribute("aria-pressed",state[k]);
     t.classList.toggle("on", state[k]);
   });
 });
@@ -979,6 +1050,8 @@ bindSlider("sS", "oS", v => state.mouseStrength = v);
 
 document.getElementById("bPause").addEventListener("click", (e) => {
   state.paused = !state.paused;
+  e.currentTarget.setAttribute("aria-pressed",state.paused);
+  e.currentTarget.title=state.paused?"继续":"暂停";
   e.currentTarget.textContent = state.paused ? "▶" : "❚❚";
   e.currentTarget.classList.toggle("on", state.paused);
 });
@@ -986,37 +1059,37 @@ document.getElementById("bReset").addEventListener("click", buildScene);
 
 const panel = document.getElementById("panel");
 const panelBtn = document.getElementById("panelBtn");
-document.getElementById("closeP").addEventListener("click", () => {
-  panel.classList.add("hidden");
-  panelBtn.classList.add("show");
-});
-panelBtn.addEventListener("click", () => {
-  panel.classList.remove("hidden");
-  panelBtn.classList.remove("show");
-});
+const closeButton=document.getElementById("closeP");
+panelBtn.setAttribute("aria-controls","panel");
+function togglePanel(open,focus=true){
+  panel.classList.toggle("hidden",!open);
+  panel.inert=!open;
+  panelBtn.classList.toggle("show",!open);
+  panelBtn.setAttribute("aria-expanded",open);
+  if(focus) (open?closeButton:panelBtn).focus({preventScroll:true});
+}
+closeButton.onclick=()=>togglePanel(false);
+panelBtn.onclick=()=>togglePanel(true);
 
 window.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT") return;
+  if(e.key==="Escape") { togglePanel(false); return; }
+  if(e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.matches("input,select,textarea") ||
+    (e.code==="Space" && e.target.matches("button"))) return;
   const k = e.key.toLowerCase();
   if (e.code === "Space") { e.preventDefault(); document.getElementById("bPause").click(); }
   else if (k === "r") buildScene();
   else if (k >= "1" && k <= "4") setMode(["particles", "cloth", "soft", "galaxy"][+k - 1]);
 });
 
-window.addEventListener("resize", () => {
-  resize();
-  if (state.mode === "galaxy") buildScene();
+window.addEventListener("resize",resize);
+document.addEventListener("visibilitychange",()=>{
+  lastT=fpsT=performance.now();
+  fpsAcc=fpsN=0;
 });
 
-/* ============================================================
-   启动
-   ============================================================ */
 resize();
-// 窄屏默认收起参数面板，别一进来就盖住画布
-if (window.innerWidth < 900) {
-  panel.classList.add("hidden");
-  panelBtn.classList.add("show");
-}
+togglePanel(innerWidth>=900 && innerHeight>500,false);
+document.querySelector('[data-tool="push"]').click();
 // 支持 ?m=particles|cloth|soft|galaxy 直接进入某个模式，方便分享
 const qm = new URLSearchParams(location.search).get("m");
 setMode(["particles", "cloth", "soft", "galaxy"].includes(qm) ? qm : "particles");
