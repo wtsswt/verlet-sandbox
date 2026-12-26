@@ -295,11 +295,15 @@ let DSUB = 0.995;
    画布
    ============================================================ */
 const canvas = document.getElementById("cv");
+const sPtsEl = document.getElementById("sPts");
+const sLnkEl = document.getElementById("sLnk");
+const sFpsEl = document.getElementById("sFps");
+const sSubEl = document.getElementById("sSub");
 const ctx = canvas.getContext("2d", { alpha: false });
 let W = 0, H = 0, DPR = 1;
 let floorY = 0;             // 地面留出底部控制条的位置
-let bg = document.createElement("canvas");
-let bgc = bg.getContext("2d");
+const bg = document.createElement("canvas");
+const bgc = bg.getContext("2d");
 
 function resize() {
   const oldW=W,oldH=H,oldFloor=floorY;
@@ -408,8 +412,8 @@ function buildScene() {
   else if (m === "soft") buildSoft();
   else buildGalaxy();
 
-  document.getElementById("sPts").textContent = pts.length;
-  document.getElementById("sLnk").textContent = links.length;
+  sPtsEl.textContent = pts.length;
+  sLnkEl.textContent = links.length;
 }
 
 function buildParticles() {
@@ -574,7 +578,8 @@ function solveLinks() {
   let anyTorn = false;
   for (let i = 0; i < links.length; i++) {
     const l = links[i];
-    let dx = l.b.x - l.a.x, dy = l.b.y - l.a.y;
+    let dx = l.b.x - l.a.x;
+    const dy = l.b.y - l.a.y;
     let d = Math.sqrt(dx * dx + dy * dy);
     if (d < 1e-6) { d = 1e-6; dx = 1e-6; }
 
@@ -633,7 +638,7 @@ function solveArea() {
 /* ============================================================
    物理：碰撞（空间网格，O(n²) → 接近 O(n)）
    ============================================================ */
-let grid = new Map();
+const grid = new Map();
 let cellSize = 12;
 
 function buildGrid() {
@@ -669,7 +674,7 @@ function resolveCollisions() {
 
           let dx = q.x - p.x, dy = q.y - p.y;
           const minD = p.r + q.r;
-          let d2 = dx * dx + dy * dy;
+          const d2 = dx * dx + dy * dy;
           if (d2 >= minD * minD) continue;
 
           const ima = im(p), imb = im(q), s = ima + imb;
@@ -875,35 +880,30 @@ let lastT = performance.now();
 let acc = 0;
 let fpsAcc = 0, fpsN = 0, fpsT = performance.now();
 
+const MAX_SUBSTEPS = 8;
 let scheduled = false;
 function requestDraw() {
   if (scheduled || document.hidden) return;
   scheduled = true;
   requestAnimationFrame(loop);
 }
-function loop(t) {
-  scheduled = false;
-  if (!state.paused) requestDraw();
-  else lastT = t;
-  let dt = (t - lastT) / 1000;
-  lastT = t;
-  if (!(dt > 0)) dt = 0;
-  fpsAcc += dt; fpsN++;
-  if (dt > 0.05) dt = 0.05;          // 标签页切回来别一次补太多
-
-  let guard=0;
+function advanceSimulation(dt) {
+  let steps=0;
   if (!state.paused) {
     acc += dt;
 
-    while (acc >= FIXED_DT && guard < 8) {
+    while (acc >= FIXED_DT && steps < MAX_SUBSTEPS) {
       step(FIXED_DT);
       acc -= FIXED_DT;
-      guard++;
+      steps++;
     }
-    if (acc > FIXED_DT * 8) acc = 0;
+    if (acc > FIXED_DT * MAX_SUBSTEPS) acc = 0;
   }
 
-  render();
+  return steps;
+}
+
+function drawInspection() {
   rod.hidden = !state.strain;
   if (state.strain) {
     const l = inspected;
@@ -921,14 +921,33 @@ function loop(t) {
       ctx.restore();
     } else rod.textContent='点按连杆查看长度，暂停时可单独选择';
   }
-  if (state.paused) document.getElementById("sFps").textContent='暂停';
-  document.getElementById("sSub").textContent=guard+"×1/120s";
+}
+
+function updateStats(t, steps) {
+  if (state.paused) sFpsEl.textContent='暂停';
+  sSubEl.textContent=steps+"×1/120s";
   if (!state.paused && t - fpsT > 400) {
-    document.getElementById("sFps").textContent = Math.round(fpsN / (fpsAcc || 1));
-    document.getElementById("sPts").textContent = pts.length;
-    document.getElementById("sLnk").textContent = links.length;
+    sFpsEl.textContent = Math.round(fpsN / (fpsAcc || 1));
+    sPtsEl.textContent = pts.length;
+    sLnkEl.textContent = links.length;
     fpsAcc = 0; fpsN = 0; fpsT = t;
   }
+}
+
+function loop(t) {
+  scheduled = false;
+  if (!state.paused) requestDraw();
+  else lastT = t;
+  let dt = (t - lastT) / 1000;
+  lastT = t;
+  if (!(dt > 0)) dt = 0;
+  fpsAcc += dt; fpsN++;
+  if (dt > 0.05) dt = 0.05;          // 标签页切回来别一次补太多
+
+  const steps = advanceSimulation(dt);
+  render();
+  drawInspection();
+  updateStats(t, steps);
 }
 
 /* ============================================================
